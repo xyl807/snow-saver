@@ -1,0 +1,4 @@
+/pkg/
+*.bak
+*.before-nordic
+__pycache__/

@@ -1,0 +1,14 @@
+[Unit]
+Description=snow-saver
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Environment=GDK_BACKEND=x11
+ExecStart=/usr/bin/python3 -u %h/.local/share/snow-saver/saver.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

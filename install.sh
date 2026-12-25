@@ -94,4 +94,4 @@ if "$start"; then
     sleep 1
     systemctl --user is-active --quiet snow-saver.service
 fi
-echo "安装完成。预览命令 $bin"
+echo "安装完成。立即启动 $bin，预览 $bin --preview"

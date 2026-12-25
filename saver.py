@@ -1,5 +1,14 @@
-import os, sys, subprocess, time, signal
+import argparse
+import fcntl
+import os, subprocess, signal
 from pathlib import Path
+parser = argparse.ArgumentParser(prog="snow-saver", allow_abbrev=False,
+                                 description="立即启动屏保，移动鼠标或按键退出。")
+parser.add_argument("--manual", action="store_true", help=argparse.SUPPRESS)
+parser.add_argument("--preview", action="store_true", help="预览 8 秒后自动退出")
+args = parser.parse_args()
+manual = args.manual or args.preview
+
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gio, GLib, Gtk, Gdk
@@ -13,6 +22,9 @@ xsnow, snow_env = xsnow_command()
 base = Path(__file__).resolve().parent
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 windows, children = [], []
+# Only hold the lock while rendering. The idle watcher keeps running.
+lock = open(Path(GLib.get_user_runtime_dir()) / "snow-saver.lock", "a")
+
 def query(name, path, method, args=None):
     return bus.call_sync('org.gnome.'+name, '/org/gnome/'+path, 'org.gnome.'+name,
                          method, args, None, Gio.DBusCallFlags.NONE, 1500, None).unpack()[0]
@@ -35,11 +47,29 @@ def close(*args):
             p.kill()
             p.wait()
     children.clear()
-    if preview:
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    if manual:
         Gtk.main_quit()
     return False
 def show():
+    global wait_for_input
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if manual:
+            print("屏保已在运行。")
+            Gtk.main_quit()
+        else:
+            # A manual run owns this idle period, even if it ends on a timer.
+            wait_for_input = True
+        return
     d = Gdk.Display.get_default()
+    pointer = d.get_default_seat().get_pointer()
+    origin = pointer.get_position()[1:]
+    def motion(widget, event):
+        if pointer.get_position()[1:] != origin:
+            close()
+        return False
     for i in range(d.get_n_monitors()):
         w = Gtk.Window()
         windows.append(w)
@@ -48,6 +78,8 @@ def show():
         w.set_decorated(False)
         w.set_skip_taskbar_hint(True)
         w.set_keep_above(True)
+        w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+        w.connect('motion-notify-event', motion)
         w.connect('delete-event', close)
         w.connect('key-press-event', close)
         w.connect('button-press-event', close)
@@ -58,35 +90,39 @@ def show():
         w.show_all()
         w.get_window().set_cursor(Gdk.Cursor.new_for_display(d,Gdk.CursorType.BLANK_CURSOR))
         render(w,i)
-preview = '--preview' in sys.argv
 delay = max(1, int(os.getenv("SNOW_IDLE_SECONDS", "120"))) * 1000
 last = 0
+wait_for_input = False
 def check():
-    global last
+    global last, wait_for_input
     try:
         now = idle()
+        if now < last or now < delay:
+            wait_for_input = False
         if windows:
-            if now < last or (not preview and now < delay) or blocked() or any(p.poll() is not None for p in children):
+            if now < last or (not manual and now < delay) or blocked() or any(p.poll() is not None for p in children):
                 close()
-        elif (preview or now >= delay) and not blocked():
+        elif (manual or (now >= delay and not wait_for_input)) and not blocked():
             show()
-        elif preview:
+        elif manual:
+            print("桌面已锁定或应用正在阻止屏保。")
             Gtk.main_quit()
         last = now
     except Exception as err:
         print(err)
         close()
-    if not preview or windows:
-        GLib.timeout_add(180 if windows else min(5000,max(500,delay-last)), check)
+    if not manual or windows:
+        GLib.timeout_add(180 if windows else min(5000, max(1000, delay-last)), check)
     return False
 def stop():
     close()
-    if not preview:
+    if not manual:
         Gtk.main_quit()
     return False
 signal_add(GLib.PRIORITY_DEFAULT,signal.SIGTERM,stop)
-if preview:
-    GLib.timeout_add_seconds(8,stop)
+signal_add(GLib.PRIORITY_DEFAULT,signal.SIGINT,stop)
+if args.preview:
+    GLib.timeout_add(8000,stop)
 GLib.idle_add(check)
 from Xlib import display, X
 from PIL import Image, ImageDraw, ImageFont

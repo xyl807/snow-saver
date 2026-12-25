@@ -18,6 +18,11 @@ try:
     signal_add = GLibUnix.signal_add
 except ImportError:
     signal_add = GLib.unix_signal_add
+# GNOME can start the user unit before XWayland accepts connections.
+# Exit on failure so systemd retries with the updated session environment.
+if Gdk.Display.get_default() is None:
+    raise SystemExit("snow-saver: GTK 无法连接显示器，请等待图形会话就绪。")
+
 xsnow, snow_env = xsnow_command()
 base = Path(__file__).resolve().parent
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
